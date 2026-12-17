@@ -64,7 +64,7 @@
 <body>
 <main>
 	<h1>Colour Palette <small style="font-weight:400;color:#5c5c60">v6</small></h1>
-	<p class="lead">Paste a website address to see every colour on the page, ranked by how much of the page it covers or by how often the CSS uses it. Images are left out.</p>
+	<p class="lead">Paste a website address to see its colours: the brand palette its theme declares, or every colour on the page ranked by how much of the page it covers or how often the CSS uses it. Images are left out.</p>
 
 	<form id="form">
 		<label class="hidden" for="url">Website address</label>
@@ -73,7 +73,8 @@
 	</form>
 	<fieldset class="method">
 		<legend>Rank by</legend>
-		<label><input type="radio" name="method" value="coverage" checked><span>% of page covered</span></label>
+		<label><input type="radio" name="method" value="declared" checked><span>Declared palette</span></label>
+		<label><input type="radio" name="method" value="coverage"><span>% of page covered</span></label>
 		<label><input type="radio" name="method" value="css"><span>Times used in the CSS</span></label>
 	</fieldset>
 	<p id="status" class="status" role="status" aria-live="polite"></p>
@@ -127,8 +128,54 @@ const labelOf = (c) => (c.asBackground ? 'Brand · background' : LABEL[c.label])
 const show = () => document.querySelector('input[name="show"]:checked').value;
 let last = null;
 
-function render(result) {
+// Declared palette: the brand colours the theme sets as CSS variables on :root, in the theme's own order,
+// with how much of this page each covers. This is what a brand board shows.
+function renderDeclared(result) {
 	last = result;
+	const pal = result.palette;
+	const bases = pal.filter((c) => !c.shadeOf);
+	const shades = pal.length - bases.length;
+	const most = Math.max(...pal.map((c) => c.coverage ?? 0), 0) || 1;
+	const where = (c) => (!c.onPage ? 'not on this page' : c.coverage != null ? `${pct(c.coverage)} of this page` : `used ${c.count}× in the CSS`);
+	const names = (c) => esc(c.names.join(', '));
+	$('show').hidden = true;
+	$('top-heading').textContent = `Declared palette (${bases.length})`;
+	$('palette').hidden = false;
+	$('empty').hidden = true;
+	// The palette strip shows the base colours; lighter/darker shades of them are listed below.
+	$('palette').replaceChildren(...bases.slice(0, 12).map((c) => {
+		const b = document.createElement('button');
+		b.type = 'button';
+		b.style.background = c.hex;
+		b.style.color = textFor(c.hex);
+		b.title = `Declared as ${c.names.join(', ')}`;
+		b.innerHTML = `<span class="hex">${c.hex.slice(1).toUpperCase()}</span><span class="pct">${esc(c.name)}</span><span class="pct">${where(c)}</span><span class="copy">Click to copy</span>`;
+		b.setAttribute('aria-label', `${c.hex.toUpperCase()}, declared as ${c.names.join(', ')}, ${where(c)}. Copy`);
+		b.addEventListener('click', () => copy(c.hex));
+		return b;
+	}));
+	$('all-heading').textContent = `Declared colours (${bases.length}${shades ? ` + ${shades} shade${shades === 1 ? '' : 's'}` : ''})`;
+	$('measured').textContent = `The brand colours this site's theme declares as CSS variables on :root, in the theme's order, then their lighter and darker shades. Variables that only point at another (like --color-bg: var(--color-primary)) aren't separate colours.${result.measured ? ` Coverage is of this page outside its ${result.measured.imagesLeftOut} images.` : ''} Click a colour to copy it.`;
+	$('list').replaceChildren(...pal.map((c) => {
+		const li = document.createElement('li');
+		li.innerHTML = `<button type="button" aria-label="${c.hex.toUpperCase()}, declared as ${names(c)}, ${where(c)}. Copy">
+			<span class="chip" style="background:${c.hex}"></span>
+			<span class="code">${c.hex.toUpperCase()}</span>
+			<span class="code rgb">${rgb(c.hex)}</span>
+			<span class="tag ${c.shadeOf ? 'tag-text' : 'tag-brand'}" title="Declared as ${names(c)}${c.shadeOf ? `, a shade of ${esc(c.shadeOf)}` : ''}">${esc(c.name.replace(/^--/, ''))}</span>
+			<span class="bar"><span style="width:${c.onPage && c.coverage != null ? Math.max(0.5, (c.coverage / most) * 100) : 0}%"></span></span>
+			<span class="share">${c.onPage ? (c.coverage != null ? pct(c.coverage) : `${c.count}×`) : '—'}</span></button>`;
+		li.querySelector('button').addEventListener('click', () => copy(c.hex));
+		return li;
+	}));
+	$('results').hidden = false;
+	setStatus([`Done: ${result.url}`, result.note].filter(Boolean).join(' '));
+}
+
+function render(result) {
+	if (result.method === 'declared') return renderDeclared(result);
+	last = result;
+	$('show').hidden = false;
 	const { url } = result;
 	const css = result.method === 'css';
 	const group = show();
@@ -182,7 +229,7 @@ function render(result) {
 		return li;
 	}));
 	$('results').hidden = false;
-	setStatus(`Done: ${url}`);
+	setStatus([`Done: ${url}`, result.noDeclared && "This site doesn't declare brand colours as CSS variables, so here they're ranked by how much of the page they cover.", result.note].filter(Boolean).join(' '));
 }
 
 const method = () => document.querySelector('input[name="method"]:checked').value;
@@ -191,7 +238,7 @@ async function load() {
 	const url = $('url').value.trim();
 	if (!url) return;
 	$('go').disabled = true;
-	setStatus(method() === 'css' ? 'Reading the site\'s CSS…' : 'Opening the page and measuring its colours… this can take up to a minute.');
+	setStatus(method() === 'css' ? 'Reading the site\'s CSS…' : 'Opening the page and reading its colours… this can take up to a minute.');
 	try {
 		const res = await fetch(`/api/colours?url=${encodeURIComponent(url)}&method=${method()}`);
 		const json = await res.json();
@@ -205,12 +252,12 @@ async function load() {
 }
 
 $('form').addEventListener('submit', (e) => { e.preventDefault(); load(); });
-// The ranking is remembered on this computer; switching it re-ranks the same site.
-const saved = localStorage.getItem('colour-palette-v6-method');
+// The ranking is remembered on this computer (a new key, so the new Declared palette default applies); switching re-ranks the same site.
+const saved = localStorage.getItem('colour-palette-v6-rank');
 if (saved) document.querySelector(`input[name="method"][value="${saved}"]`)?.click();
 for (const radio of document.querySelectorAll('input[name="method"]')) {
 	radio.addEventListener('change', () => {
-		localStorage.setItem('colour-palette-v6-method', method());
+		localStorage.setItem('colour-palette-v6-rank', method());
 		if (!$('results').hidden) load();
 	});
 }

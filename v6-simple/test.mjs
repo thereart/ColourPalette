@@ -1,10 +1,11 @@
 // Run: node test.mjs
 import assert from 'node:assert/strict';
 import { deflateSync } from 'node:zlib';
-import { parseColour, hexToRgb } from './colour.mjs';
+import { parseColour, hexToRgb, literalHex } from './colour.mjs';
 import { decodePng, measureCoverage } from './render-scrape.mjs';
 import { extractColours } from './scrape-colours.mjs';
 import { classify } from './classify.mjs';
+import { declaredPalette } from './declared.mjs';
 
 // Times used in the CSS: every use in a declaration counts; selectors (#abc as an id) and url() images don't.
 const tally = extractColours(`
@@ -81,7 +82,11 @@ const label = (hex, r = {}, extra = {}) => classify({ hex, roles: roles(r), vari
 // Colourful colours on buttons and links are brand; filling large areas makes them "brand, used as a background".
 assert.equal(label('#3858e9', { interactive: 20, text: 10, bg: 3 }).label, 'brand');
 assert.equal(label('#3858e9', { interactive: 20, text: 10, bg: 3 }).asBackground, false);
-assert.deepEqual([label('#58cc02', { bg: 2, bgLarge: 1, text: 6 }).label, label('#58cc02', { bg: 2, bgLarge: 1, text: 6 }).asBackground], ['brand', true]);
+const duo = label('#58cc02', { bg: 2, bgLarge: 1, text: 6 }, { coverage: 0.19 });
+assert.deepEqual([duo.label, duo.asBackground], ['brand', true]);
+// A brand text colour with one coloured band isn't "used as a background" (Revive's --color-secondary).
+const refuel = label('#8e5f37', { bg: 6, bgLarge: 1, text: 386, interactive: 48 }, { coverage: 0.0064, variables: ['--color-secondary'] });
+assert.deepEqual([refuel.label, refuel.asBackground], ['brand', false]);
 // White and pale tints filling areas are backgrounds, even when white text sits on buttons.
 assert.equal(label('#ffffff', { bg: 300, bgLarge: 3, text: 40, interactive: 31 }).label, 'background');
 assert.equal(label('#f6f6f6', { bg: 3, bgLarge: 3 }).label, 'background');
@@ -120,5 +125,50 @@ assert.deepEqual(cssTally['#e07a5f'].variables, ['--color-primary']);
 assert.equal(classify(cssTally['#e07a5f']).label, 'brand');
 assert.equal(classify(cssTally['#faf8f5']).label, 'background');
 assert.equal(classify(cssTally['#222222']).label, 'text', 'the body text colour, even though body is a large area');
+
+// Declared palette: a theme's brand variables, in order; pointers, -rgb twins, role colours and neutrals left out.
+assert.equal(literalHex('#C4B2A1'), '#c4b2a1');
+assert.equal(literalHex('196, 178, 161'), '#c4b2a1');
+assert.equal(literalHex('rgb(62, 40, 19)'), '#3e2813');
+assert.equal(literalHex('var(--color-primary)'), null);
+assert.equal(literalHex('rgba(202, 190, 178, 0.6)'), null, 'translucent values are not solid brand colours');
+const revive = [
+	['--black', '#000000'], ['--white', '#ffffff'], ['--grey-darker', '#2a2a2a'],
+	['--color-primary', '#c4b2a1'], ['--color-primary-rgb', '196, 178, 161'],
+	['--color-secondary', '#8e5f37'], ['--color-tertiary', '#3e2813'], ['--color-quaternary', '#9f8361'],
+	['--color-text', 'var(--color-secondary)'], ['--color-text-primary', '#222222'],
+	['--color-bg', 'var(--color-primary)'], ['--color-bg-divider', 'rgba(202, 190, 178, 0.6)'],
+	['--color-location-primary', '#666c59'], ['--color-location-secondary', '#7d8070'], ['--color-location-tertiary', '#97988b'],
+	['--color-primary-hover', '#b3a08e'], ['--bs-primary-bg-subtle', '#cfe2ff'], ['--swiper-theme-color', '#007aff'],
+].map(([name, value]) => ({ name, value }));
+const used = [{ hex: '#c4b2a1', coverage: 0.98, count: 980 }, { hex: '#8e5f37', coverage: 0.0064, count: 6 }];
+const pal = declaredPalette(revive, used);
+assert.deepEqual(pal.map((c) => c.hex), ['#c4b2a1', '#8e5f37', '#3e2813', '#9f8361', '#666c59', '#7d8070', '#97988b'], 'the Revive brand board, in order');
+assert.deepEqual(pal.map((c) => c.name).slice(0, 2), ['--color-primary', '--color-secondary']);
+assert.deepEqual([pal[0].onPage, pal[0].coverage, pal[2].onPage], [true, 0.98, false]);
+assert.deepEqual(declaredPalette([], used), []);
+// Shades (-light, -lighter, -dark, -500) come after the base colours and say which colour they're a shade of.
+const withShades = declaredPalette([
+	{ name: '--color-primary', value: '#c4b2a1' }, { name: '--color-primary-light', value: '#dfd5cb' }, { name: '--color-primary-dark', value: '#beaa98' },
+	{ name: '--color-secondary', value: '#8e5f37' }, { name: '--color-tertiary-dark', value: '#1b0f07' }, { name: '--brand-500', value: '#123456' },
+]);
+assert.deepEqual(withShades.map((c) => c.hex), ['#c4b2a1', '#8e5f37', '#dfd5cb', '#beaa98', '#1b0f07', '#123456']);
+assert.deepEqual(withShades.map((c) => c.shadeOf), [null, null, '--color-primary', '--color-primary', '--color-tertiary', '--brand']);
+// The same hex declared twice is one colour with both names.
+assert.deepEqual(declaredPalette([{ name: '--color-primary', value: '#123456' }, { name: '--brand-main', value: '#123456' }]).map((c) => c.names), [['--color-primary', '--brand-main']]);
+
+// CSS mode collects :root variables in order with their raw values.
+const declaredCss = [];
+extractColours(':root { --color-primary: #c4b2a1; --color-bg: var(--color-primary); } body { color: #222; } html { --color-secondary: #8e5f37; }', {}, 'x', declaredCss);
+assert.deepEqual(declaredCss, [{ name: '--color-primary', value: '#c4b2a1' }, { name: '--color-bg', value: 'var(--color-primary)' }, { name: '--color-secondary', value: '#8e5f37' }]);
+
+// Classifier: a declared brand colour is Brand even when muted and filling the page; muted mid-tones are colours.
+const tan = classify({ hex: '#c4b2a1', roles: roles({ bg: 4, bgLarge: 2, border: 4, interactive: 3 }), variables: ['--color-primary', '--color-primary-rgb'], coverage: 0.98 });
+assert.deepEqual([tan.label, tan.asBackground], ['brand', true]);
+assert.match(tan.reasons.join(' '), /Named --color-primary/);
+assert.ok(!/-rgb/.test(tan.reasons.join(' ')));
+assert.equal(label('#97988b', { bg: 2, bgLarge: 1 }).label, 'brand', 'a stone green is a colour, not grey');
+assert.equal(label('#888888', { bg: 2, bgLarge: 1 }).label, 'background', 'a true grey stays neutral');
+assert.equal(label('#f5f3ef', { bg: 5, bgLarge: 2 }).label, 'background', 'warm off-white stays neutral');
 
 console.log('ok');

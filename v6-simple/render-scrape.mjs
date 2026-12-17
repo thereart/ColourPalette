@@ -6,7 +6,7 @@
 // Needs the playwright-core package, which Start.bat installs on first run (npm install does the same).
 
 import { inflateSync } from 'node:zlib';
-import { parseColour, toHex } from './colour.mjs';
+import { parseColour, toHex, literalHex } from './colour.mjs';
 
 const MAX_HEIGHT = 12000; // px of page measured; very long pages are measured from the top down to here
 const STEP = 2; // sample every 2nd pixel across and down: a quarter of the pixels, same answer to within a fraction of a percent
@@ -123,7 +123,7 @@ export async function renderScrape(url) {
 		await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
 		// How each colour is used (background, text, border; on buttons/links, headings, the nav; large areas),
 		// the page's CSS variable names, and every image area to leave out, in page coordinates.
-		const { uses, named, exclude, pageHeight } = await page.evaluate(() => {
+		const { uses, declared, exclude, pageHeight } = await page.evaluate(() => {
 			const media = 'img, picture, video, canvas, svg, iframe, object, embed';
 			const interactive = 'a, button, [role="button"], input[type="submit"], input[type="button"], .btn, .button, [class*="btn-"], [class*="button"]';
 			const uses = [], exclude = [];
@@ -143,17 +143,20 @@ export async function renderScrape(url) {
 				const side = ['Top', 'Right', 'Bottom', 'Left'].find((s) => parseFloat(style[`border${s}Width`]) && style[`border${s}Style`] !== 'none');
 				if (side) uses.push([style[`border${side}Color`], 'border', flags]);
 			}
-			// Custom properties set on :root/html, read from every stylesheet the page is allowed to read.
-			const names = new Set();
+			// Custom properties set on :root/html, in the order the theme declares them, with their raw values
+			// (so "--color-bg: var(--color-primary)" is seen as a pointer, not a second source of that colour).
+			const declared = [], seen = new Set();
 			for (const sheet of document.styleSheets) {
 				let rules;
 				try { rules = sheet.cssRules; } catch { continue; } // other sites' stylesheets can't be read
 				for (const rule of rules) {
-					if (rule.selectorText && /(^|,)\s*(:root|html)\s*(,|$)/.test(rule.selectorText)) for (const prop of rule.style) if (prop.startsWith('--')) names.add(prop);
+					if (!rule.selectorText || !/(^|,)\s*(:root|html)\s*(,|$)/.test(rule.selectorText)) continue;
+					for (const prop of rule.style) {
+						if (prop.startsWith('--') && !seen.has(prop)) { seen.add(prop); declared.push([prop, rule.style.getPropertyValue(prop).trim()]); }
+					}
 				}
 			}
-			const root = getComputedStyle(document.documentElement);
-			return { uses, named: [...names].map((n) => [n, root.getPropertyValue(n).trim()]), exclude, pageHeight: document.documentElement.scrollHeight };
+			return { uses, declared, exclude, pageHeight: document.documentElement.scrollHeight };
 		});
 
 		const height = Math.min(pageHeight, MAX_HEIGHT);
@@ -170,9 +173,9 @@ export async function renderScrape(url) {
 		}
 		const { coverage } = measureCoverage(decodePng(shot), exclude, Object.keys(tally));
 		for (const hex of Object.keys(coverage)) tally[hex] ??= { ...newEntry(hex), properties: { 'blended (overlay or shadow)': 1 } };
-		for (const [name, value] of named) {
-			const t = value.match(/^(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})$/); // "-rgb" style triplets
-			const hex = t ? toHex(+t[1], +t[2], +t[3]) : parseColour(value)?.hex;
+		// Only variables set to a real colour name it; pointers to other variables don't count.
+		for (const [name, value] of declared) {
+			const hex = literalHex(value);
 			if (hex && tally[hex] && !tally[hex].variables.includes(name)) tally[hex].variables.push(name);
 		}
 
@@ -184,6 +187,7 @@ export async function renderScrape(url) {
 		return {
 			url, scrapedAt: new Date().toISOString(), method: 'rendered', measured: { width: 1366, height, pageHeight, imagesLeftOut: exclude.length },
 			totalColours: colours.length, stylesheets: [], skipped: [], colours,
+			declared: declared.map(([name, value]) => ({ name, value })),
 		};
 	} finally {
 		await browser.close();

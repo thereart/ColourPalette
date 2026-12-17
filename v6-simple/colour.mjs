@@ -32,6 +32,17 @@ function hslToRgb(h, s, l) {
 
 const num = (v, scale) => (v.endsWith('%') ? (parseFloat(v) / 100) * scale : parseFloat(v));
 
+// A CSS variable's value as hex, only when it's a real, solid colour: "#c4b2a1", "rgb(...)" or a "196, 178, 161"
+// triplet. Pointers to other variables ("var(--color-primary)") return null, so aliases are never mistaken for sources.
+export function literalHex(value) {
+	const v = String(value).trim();
+	if (/^var\(/i.test(v)) return null;
+	const t = v.match(/^(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})$/);
+	if (t) return toHex(+t[1], +t[2], +t[3]);
+	const c = parseColour(v);
+	return c && c.alpha === 1 ? c.hex : null;
+}
+
 // A CSS colour as { hex, alpha }, or null. Browsers report computed colours as rgb()/rgba(), which this covers.
 // shortcut: oklch()/color() computed values are skipped; pixels in those colours still count if they cover 0.5% or more.
 export function parseColour(str) {

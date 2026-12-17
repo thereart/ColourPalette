@@ -54,8 +54,16 @@ function addDeclarations(text, tally, source, selector = '') {
 
 // Rule bodies are the innermost {...} blocks, so selectors (#id, :not(#abc)) are never read as colours.
 // The text before each body is its selector, used to tell buttons, headings and the nav apart.
-export function extractColours(css, tally = {}, source = 'inline') {
-	for (const [, selector, body] of stripCss(css).matchAll(/([^{}]*)\{([^{}]*)\}/g)) addDeclarations(body, tally, source, selector.trim());
+// `declared` (optional) collects custom properties set on :root/html, in order, with their raw values.
+export function extractColours(css, tally = {}, source = 'inline', declared = null) {
+	for (const [, selector, body] of stripCss(css).matchAll(/([^{}]*)\{([^{}]*)\}/g)) {
+		addDeclarations(body, tally, source, selector.trim());
+		if (!declared || !/(^|,)\s*(:root|html)\s*(,|$)/.test(selector.trim())) continue;
+		for (const decl of body.split(';')) {
+			const m = decl.match(/^\s*(--[\w-]+)\s*:\s*(.+?)\s*$/);
+			if (m && !declared.some((d) => d.name === m[1])) declared.push({ name: m[1], value: m[2] });
+		}
+	}
 	return tally;
 }
 
@@ -66,10 +74,10 @@ async function get(url) {
 }
 
 export async function scrape(pageUrl) {
-	const tally = {}, stylesheets = [], skipped = [];
+	const tally = {}, stylesheets = [], skipped = [], declared = [];
 	const html = (await get(pageUrl)).replace(/<(script|svg|noscript)\b[\s\S]*?<\/\1>/gi, '');
 
-	for (const [, css] of html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)) extractColours(css, tally, 'style-tag');
+	for (const [, css] of html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)) extractColours(css, tally, 'style-tag', declared);
 	for (const [, , style] of html.matchAll(/\sstyle\s*=\s*(["'])([\s\S]*?)\1/gi)) addDeclarations(stripCss(style), tally, 'style-attribute');
 	for (const [tag] of html.matchAll(/<meta\b[^>]*>/gi)) {
 		if (/name\s*=\s*["']theme-color["']/i.test(tag)) {
@@ -91,7 +99,7 @@ export async function scrape(pageUrl) {
 		try {
 			const css = await get(url);
 			stylesheets.push(url);
-			extractColours(css, tally, url);
+			extractColours(css, tally, url, declared);
 			for (const [, imp] of css.matchAll(/@import\s+(?:url\()?\s*["']?([^"')\s;]+)/gi)) {
 				const next = new URL(imp, url).href;
 				if (!queue.includes(next)) queue.push(next);
@@ -102,7 +110,7 @@ export async function scrape(pageUrl) {
 	}
 
 	const colours = Object.values(tally).sort((a, b) => b.count - a.count);
-	return { url: pageUrl, scrapedAt: new Date().toISOString(), totalColours: colours.length, stylesheets, skipped, colours };
+	return { url: pageUrl, scrapedAt: new Date().toISOString(), totalColours: colours.length, stylesheets, skipped, colours, declared };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
